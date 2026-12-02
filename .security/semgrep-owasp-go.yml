@@ -1,0 +1,181 @@
+# Custom Semgrep rules referenced from rules.yaml (OWASP Secure Coding Practices -> Go).
+# Run:  semgrep --config .security/semgrep-owasp-go.yml --error <files>
+# Validate:  semgrep --validate --config .security/semgrep-owasp-go.yml
+rules:
+  - id: owasp-go-cookie-missing-secure
+    languages: [go]
+    severity: ERROR
+    message: >
+      http.Cookie without Secure: true. OWASP: set the Secure attribute on cookies
+      sent over TLS. [GO-SM-01]
+    metadata: {rule: GO-SM-01}
+    pattern-either:
+      - patterns:
+          - pattern: http.Cookie{...}
+          - pattern-not: 'http.Cookie{..., Secure: $V, ...}'
+      - pattern: 'http.Cookie{..., Secure: false, ...}'
+  - id: owasp-go-cookie-missing-httponly
+    languages: [go]
+    severity: ERROR
+    message: >
+      http.Cookie without HttpOnly: true. OWASP: set HttpOnly unless client-side
+      scripts must read the cookie. [GO-SM-01]
+    metadata: {rule: GO-SM-01}
+    pattern-either:
+      - patterns:
+          - pattern: http.Cookie{...}
+          - pattern-not: 'http.Cookie{..., HttpOnly: $V, ...}'
+      - pattern: 'http.Cookie{..., HttpOnly: false, ...}'
+  - id: owasp-go-shell-c
+    languages: [go]
+    severity: ERROR
+    message: >
+      Command run through a shell (sh/bash -c). OWASP: do not issue commands through
+      application-initiated shells; call the binary directly with separate arguments. [GO-OE-03]
+    metadata: {rule: GO-OE-03}
+    pattern-either:
+      - pattern: exec.Command("sh", "-c", ...)
+      - pattern: exec.Command("bash", "-c", ...)
+      - pattern: exec.CommandContext($CTX, "sh", "-c", ...)
+      - pattern: exec.CommandContext($CTX, "bash", "-c", ...)
+
+  - id: owasp-go-open-redirect
+    languages: [go]
+    severity: WARNING
+    message: >
+      Redirect target is not a constant. OWASP: do not pass user-supplied data into a
+      dynamic redirect; use an allow-list or relative paths only. [GO-FM-03]
+    metadata: {rule: GO-FM-03}
+    patterns:
+      - pattern: http.Redirect($W, $R, $URL, ...)
+      - pattern-not: http.Redirect($W, $R, "...", ...)
+
+  - id: owasp-go-sensitive-query-param
+    languages: [go]
+    severity: ERROR
+    message: >
+      Sensitive value read from URL query parameters. OWASP: transmit credentials only
+      via POST and keep sensitive data out of GET parameters. [GO-AU-05]
+    metadata: {rule: GO-AU-05}
+    patterns:
+      - pattern: $R.URL.Query().Get($K)
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i).*(password|passwd|secret|token|api_?key|ssn|session).*
+
+  - id: owasp-go-http-error-leaks-err
+    languages: [go]
+    severity: WARNING
+    message: >
+      Internal error text returned to the client. OWASP: use generic error messages and
+      log the detail server-side. [GO-EL-02]
+    metadata: {rule: GO-EL-02}
+    pattern: http.Error($W, $ERR.Error(), ...)
+
+  - id: owasp-go-debug-stack
+    languages: [go]
+    severity: INFO
+    message: >
+      Stack trace captured. Make sure it goes to server-side logs only, never to the
+      client. [GO-EL-03]
+    metadata: {rule: GO-EL-03}
+    pattern-either:
+      - pattern: debug.Stack()
+      - pattern: debug.PrintStack()
+
+  - id: owasp-go-log-sensitive
+    languages: [go]
+    severity: WARNING
+    message: >
+      Possibly sensitive value passed to a logger. OWASP: do not store passwords, tokens
+      or session identifiers in logs. [GO-EL-04, GO-SM-03]
+    metadata: {rule: GO-EL-04}
+    patterns:
+      - pattern-either:
+          - pattern: log.$F($FMT, ..., $X, ...)
+          - pattern: slog.$F($MSG, ..., $X, ...)
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(password|passwd|secret|token|api_?key|authorization|session_?id|cookie).*
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern-not: '"..."'
+
+  - id: owasp-go-tls-no-minversion
+    languages: [go]
+    severity: WARNING
+    message: >
+      tls.Config without MinVersion. Set MinVersion to tls.VersionTLS12 or higher. [GO-CS-02]
+    metadata: {rule: GO-CS-02}
+    patterns:
+      - pattern: tls.Config{...}
+      - pattern-not: 'tls.Config{..., MinVersion: $V, ...}'
+  - id: owasp-go-jwt-unsafe
+    languages: [go]
+    severity: ERROR
+    message: >
+      Unsigned or unverified JWT handling. OWASP: protect client-held state with
+      server-side integrity checks. [GO-AC-04]
+    metadata: {rule: GO-AC-04}
+    pattern-either:
+      - pattern: jwt.UnsafeAllowNoneSignatureType
+      - pattern: jwt.SigningMethodNone
+      - pattern: $P.ParseUnverified(...)
+
+  - id: owasp-go-referer-check
+    languages: [go]
+    severity: INFO
+    message: >
+      Referer header read. OWASP: use it only as a supplemental check, never as the
+      sole authorization decision. [GO-AC-05]
+    metadata: {rule: GO-AC-05}
+    pattern-either:
+      - pattern: $R.Referer()
+      - pattern: $R.Header.Get("Referer")
+
+  - id: owasp-go-db-conn-literal
+    languages: [go]
+    severity: ERROR
+    message: >
+      Database credentials appear to be hard-coded in a connection string. Load them
+      from a secret store or environment at runtime. [GO-DB-02]
+    metadata: {rule: GO-DB-02}
+    patterns:
+      - pattern: sql.Open($DRV, $DSN)
+      - metavariable-regex:
+          metavariable: $DSN
+          regex: (?i)^".*(://[^"/@:]+:[^"/@]+@|password=|pwd=).*"$
+
+  - id: owasp-go-db-sslmode-disable
+    languages: [go]
+    severity: WARNING
+    message: >
+      Database connection with TLS disabled. Use sslmode=verify-full (or the driver
+      equivalent) outside local development. [GO-DB-02]
+    metadata: {rule: GO-DB-02}
+    paths:
+      exclude: ["**/*_test.go"]
+    pattern-regex: sslmode=disable
+
+  - id: owasp-go-plugin-open
+    languages: [go]
+    severity: ERROR
+    message: >
+      plugin.Open called with a non-constant path. OWASP: do not pass user-supplied data
+      to dynamic include/load functions. [GO-FM-04]
+    metadata: {rule: GO-FM-04}
+    patterns:
+      - pattern: plugin.Open($X)
+      - pattern-not: plugin.Open("...")
+
+  - id: owasp-go-insecure-http-url
+    languages: [go]
+    severity: INFO
+    message: >
+      Plain http:// URL literal. OWASP: use TLS for connections carrying sensitive
+      information or going to external systems. [GO-CS-03]
+    metadata: {rule: GO-CS-03}
+    paths:
+      exclude: ["**/*_test.go", "**/testdata/**"]
+    pattern-regex: '"http://(?!localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|www\.w3\.org|schemas\.)[^"]+"'

@@ -1,0 +1,814 @@
+# OWASP Secure Coding Practices -> Go ruleset
+#
+# Source checklist:
+#   https://owasp.github.io/www-project-secure-coding-practices-quick-reference-guide/stable-en/02-checklist/05-checklist
+#
+# HOW TO READ THIS FILE
+#   id         stable rule ID used in reports, suppressions and the test corpus
+#   section    OWASP checklist section
+#   owasp      the checklist item(s) this rule covers (paraphrased)
+#   severity   high | medium | low
+#   gate       block = fail the commit/CI run; warn = print only; report = log only
+#   stage      pre-commit = fast, runs on staged files; ci = slower, runs on pre-push/CI
+#   checks     deterministic checks. tool: gosec|golangci|gitleaks|semgrep|govulncheck|go
+#              semgrep rule IDs live in semgrep-owasp-go.yml
+#   llm        guidance for the LLM reviewer (only for things tools can't judge)
+#
+# CONVENTIONS
+#   - LLM rules default to gate: warn until you've measured their false-positive rate
+#     against your test corpus. Promote high-severity ones to block once they're stable.
+#   - Verify gosec rule IDs (Gxxx) against the version you pin; IDs occasionally change.
+#   - _test.go files: skip LLM rules; downgrade deterministic rules to report,
+#     except secrets (gitleaks / G101), which always apply.
+#   - Suppression syntax: //owasp-ignore: <rule-id> <reason>   (reason is mandatory, log them)
+
+version: 1
+name: owasp-secure-coding-go
+last_triaged: 2026-12-02
+
+defaults:
+  exclude_paths:
+    - "vendor/**"
+    - "**/*.pb.go"
+    - "**/*_gen.go"
+    - "**/*.gen.go"
+    - "**/mock_*.go"
+    - "**/testdata/**"
+
+# --------------------------------------------------------------------------
+# 2.1 INPUT VALIDATION
+# --------------------------------------------------------------------------
+rules:
+  - id: GO-IV-01
+    section: Input validation
+    owasp: >
+      Validate all untrusted data using an allow list; validate type, range and length;
+      use a centralized validation routine; reject on any validation failure.
+    severity: medium
+    gate: warn
+    stage: ci
+    llm: >
+      In HTTP/gRPC handlers, flag request data (r.FormValue, r.URL.Query(), mux.Vars,
+      json/proto decoding, c.Bind) that reaches business logic, storage or output without
+      passing through the project's shared validation (validator struct tags or a common
+      Validate function). Flag deny-list checks (strings.Contains against bad values),
+      missing length/range bounds on strings and slices, and validation failures that are
+      logged but still continue processing. Do not flag values that are validated by a
+      shared function elsewhere in the same call path.
+
+  - id: GO-IV-02
+    section: Input validation
+    owasp: Validate all client-provided data before processing; limit input size.
+    severity: medium
+    gate: warn
+    stage: ci
+    llm: >
+      Flag json.NewDecoder(r.Body), io.ReadAll(r.Body) or multipart parsing that is not
+      preceded by http.MaxBytesReader (or an equivalent server-wide limit). Flag unbounded
+      slices or maps built from request data.
+
+# --------------------------------------------------------------------------
+# 2.2 OUTPUT ENCODING
+# --------------------------------------------------------------------------
+  - id: GO-OE-01
+    section: Output encoding
+    owasp: Contextually output-encode all untrusted data returned to the client.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G203}          # template.HTML/JS/URL conversions of non-constants
+      - {tool: golangci, linter: depguard, note: "ban text/template in packages that render HTML; use html/template"}
+    llm: >
+      Flag handlers that write untrusted data to http.ResponseWriter with fmt.Fprintf or
+      w.Write in an HTML/JS context instead of html/template, and any use of
+      template.HTML/template.JS/template.URL on data derived from requests or storage.
+
+  - id: GO-OE-02
+    section: Output encoding
+    owasp: Contextually sanitize untrusted data in queries for SQL, XML and LDAP.
+    severity: high
+    gate: warn
+    stage: ci
+    checks:
+      - {tool: gosec, rule: G201}          # SQL built with string formatting
+      - {tool: gosec, rule: G202}          # SQL built with concatenation
+    llm: >
+      Flag LDAP filters or DNs built by string concatenation without ldap.EscapeFilter /
+      ldap.EscapeDN, and XML built by string concatenation instead of encoding/xml.
+
+  - id: GO-OE-03
+    section: Output encoding
+    owasp: >
+      Sanitize untrusted data passed to OS commands; do not issue commands through
+      application-initiated shells; use task-specific built-in APIs.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G204}
+      - {tool: semgrep, rule: owasp-go-shell-c}
+
+# --------------------------------------------------------------------------
+# 2.3 AUTHENTICATION AND PASSWORD MANAGEMENT
+# --------------------------------------------------------------------------
+  - id: GO-AU-01
+    section: Authentication and password management
+    owasp: >
+      Require authentication for all pages and resources except those intended to be
+      public; use a centralized, standard implementation; enforce on a trusted system.
+    severity: high
+    gate: warn
+    stage: ci
+    llm: >
+      Flag newly registered routes (mux.Handle/HandleFunc, router.GET/POST, gRPC service
+      registration) that are not wrapped by the project's authentication middleware or
+      interceptor and are not clearly public (health checks, static assets, login).
+      Flag ad-hoc authentication logic inside handlers that duplicates or bypasses the
+      central middleware.
+
+  - id: GO-AU-02
+    section: Authentication and password management
+    owasp: Store credentials only as cryptographically strong, salted, one-way hashes.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G401}
+      - {tool: gosec, rule: G501}
+      - {tool: gosec, rule: G505}
+      - {tool: golangci, linter: depguard, note: "ban crypto/md5, crypto/sha1, crypto/des, crypto/rc4 outside allow-listed legacy packages"}
+    llm: >
+      Flag passwords hashed with sha256/sha512/md5 (even salted) or compared with ==.
+      Expect golang.org/x/crypto/bcrypt, argon2 or scrypt with per-user salts.
+
+  - id: GO-AU-03
+    section: Authentication and password management
+    owasp: >
+      Authentication failure responses must not reveal which part was wrong; controls
+      must fail securely.
+    severity: medium
+    gate: warn
+    stage: ci
+    llm: >
+      Flag login/reset handlers that return distinguishable messages or status codes for
+      "unknown user" vs "wrong password", and auth code paths where an error or nil
+      result falls through to a successful/allowed outcome.
+
+  - id: GO-AU-04
+    section: Authentication and password management
+    owasp: >
+      Store credentials for external services in a secure store; change vendor default
+      credentials; never keep secrets in clear text in code or config.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gitleaks, mode: "staged"}
+      - {tool: gosec, rule: G101}
+
+  - id: GO-AU-05
+    section: Authentication and password management
+    owasp: Transmit authentication credentials only via POST; no sensitive data in GET parameters.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-sensitive-query-param}
+
+  - id: GO-AU-06
+    section: Authentication and password management
+    owasp: >
+      Lock or throttle accounts after repeated failures; limit transactions per user or
+      device; reset flows need the same rigor as login.
+    severity: medium
+    gate: warn
+    stage: ci
+    llm: >
+      Flag login, password-reset, MFA-verify and token-issuance endpoints with no visible
+      rate limiting, lockout or backoff (middleware or in-handler).
+
+  - id: GO-AU-07
+    section: Authentication and password management
+    owasp: >
+      Reset links/passwords must be random, short-lived and single-use; notify users on
+      reset; send only to the pre-registered address.
+    severity: medium
+    gate: warn
+    stage: ci
+    llm: >
+      Flag reset or invite tokens generated with math/rand, derived from predictable
+      values (user ID, timestamp), stored in plaintext, lacking an expiry, or not
+      invalidated after use. Flag reset emails sent to an address taken from the request.
+
+  - id: GO-AU-08
+    section: Authentication and password management
+    owasp: Related - authentication controls must not leak information through timing.
+    severity: medium
+    gate: warn
+    stage: ci
+    llm: >
+      Flag comparisons of secrets, tokens, API keys or HMACs using == or bytes.Equal
+      instead of crypto/subtle.ConstantTimeCompare / hmac.Equal.
+
+# --------------------------------------------------------------------------
+# 2.4 SESSION MANAGEMENT
+# --------------------------------------------------------------------------
+  - id: GO-SM-01
+    section: Session management
+    owasp: Set Secure and HttpOnly on session cookies; restrict domain and path.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-cookie-missing-secure}
+      - {tool: semgrep, rule: owasp-go-cookie-missing-httponly}
+    llm: >
+      Flag session cookies with an overly broad Domain, Path "/" where narrower works,
+      missing SameSite, or very long MaxAge/Expires.
+
+  - id: GO-SM-02
+    section: Session management
+    owasp: >
+      Use the framework's session management; session IDs must be created server-side
+      from a sufficiently random source.
+    severity: high
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G404}          # math/rand; triage: only a finding when used for IDs/tokens/keys
+    llm: >
+      Confirm whether a G404 finding is security-relevant (session IDs, tokens, nonces,
+      filenames, keys). Ignore shuffling, jitter, sampling. Flag hand-rolled session
+      stores and client-supplied session IDs that are accepted without server lookup.
+
+  - id: GO-SM-03
+    section: Session management
+    owasp: Do not expose session identifiers in URLs, error messages or logs.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-log-sensitive}
+      - {tool: semgrep, rule: owasp-go-sensitive-query-param}
+
+  - id: GO-SM-04
+    section: Session management
+    owasp: >
+      New session ID on login, re-authentication and privilege change; logout fully
+      terminates the session; periodic regeneration; no concurrent logins if required.
+    severity: high
+    gate: warn
+    stage: ci
+    llm: >
+      Flag login or re-auth handlers that keep the pre-login session ID, and logout
+      handlers that only clear the client cookie without deleting server-side state or
+      revoking the token.
+
+  - id: GO-SM-05
+    section: Session management
+    owasp: Short inactivity timeout and absolute session lifetime.
+    severity: low
+    gate: report
+    stage: ci
+    llm: >
+      Flag session or token configuration with no expiry, or with lifetimes measured in
+      weeks or longer for authenticated sessions.
+
+  - id: GO-SM-06
+    section: Session management
+    owasp: >
+      Use per-session or per-request random tokens for sensitive state-changing
+      operations (anti-CSRF).
+    severity: high
+    gate: warn
+    stage: ci
+    llm: >
+      Flag state-changing endpoints (POST/PUT/PATCH/DELETE) authenticated by cookie that
+      have no CSRF token check or SameSite protection. Bearer-token-only APIs are exempt.
+
+# --------------------------------------------------------------------------
+# 2.5 ACCESS CONTROL
+# --------------------------------------------------------------------------
+  - id: GO-AC-01
+    section: Access control
+    owasp: >
+      Enforce authorization on every request using a single site-wide component and
+      trusted server-side data only.
+    severity: high
+    gate: warn
+    stage: ci
+    llm: >
+      Flag handlers that perform a privileged action without an authorization check
+      (policy engine, middleware, role check) and any authorization decision based on
+      client-supplied values (role in a JSON body, header, hidden form field,
+      unverified JWT claims).
+
+  - id: GO-AC-02
+    section: Access control
+    owasp: Restrict direct object references and data access to authorized users.
+    severity: high
+    gate: warn
+    stage: ci
+    llm: >
+      Flag handlers that load, update or delete a record by an ID taken from the request
+      (path, query, body) without verifying that the authenticated principal owns it or
+      has permission (tenant/org scoping in the query, or an explicit check).
+
+  - id: GO-AC-03
+    section: Access control
+    owasp: >
+      Access controls must fail securely; deny all access if security configuration
+      cannot be loaded.
+    severity: high
+    gate: warn
+    stage: ci
+    llm: >
+      Flag authorization code that allows access when the policy lookup errors, a config
+      value is empty, or a type assertion fails; flag middleware that calls next() on
+      error paths; flag defaults such as allowedRoles = nil meaning "everyone".
+
+  - id: GO-AC-04
+    section: Access control
+    owasp: >
+      If state must be stored client-side (tokens, cookies), protect it with encryption
+      and server-side integrity checks.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-jwt-unsafe}
+    llm: >
+      Flag JWT validation that does not pin the expected signing algorithm, skips
+      expiry/audience/issuer checks, or uses a key from the token header without an
+      allow-list. Flag unsigned or unencrypted serialized state stored in cookies.
+
+  - id: GO-AC-05
+    section: Access control
+    owasp: Use the Referer header only as a supplemental check, never as the sole authorization check.
+    severity: low
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-referer-check}
+
+# --------------------------------------------------------------------------
+# 2.6 CRYPTOGRAPHIC PRACTICES
+# --------------------------------------------------------------------------
+  - id: GO-CR-01
+    section: Cryptographic practices
+    owasp: Use well-vetted, current cryptographic algorithms; fail securely.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G401}
+      - {tool: gosec, rule: G403}          # RSA keys < 2048 bits
+      - {tool: gosec, rule: G501}
+      - {tool: gosec, rule: G502}
+      - {tool: gosec, rule: G503}
+      - {tool: gosec, rule: G505}
+    llm: >
+      Flag ECB mode, CBC without authentication, AES-GCM nonce reuse or fixed nonces/IVs,
+      home-grown crypto, and rsa.EncryptPKCS1v15 for new designs. Prefer AES-GCM,
+      ChaCha20-Poly1305, Ed25519, ECDSA P-256 and OAEP.
+
+  - id: GO-CR-02
+    section: Cryptographic practices
+    owasp: Generate all random values for security purposes with the approved cryptographic RNG.
+    severity: high
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G404}          # same triage rule as GO-SM-02
+
+  - id: GO-CR-03
+    section: Cryptographic practices
+    owasp: Protect secrets and keys from unauthorized access; manage keys by policy.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gitleaks, mode: "staged"}
+      - {tool: gosec, rule: G101}
+    llm: >
+      Flag keys, salts, IVs or HMAC secrets embedded as byte-slice or string literals,
+      and keys loaded from files with world-readable permissions.
+
+# --------------------------------------------------------------------------
+# 2.7 ERROR HANDLING AND LOGGING
+# --------------------------------------------------------------------------
+  - id: GO-EL-01
+    section: Error handling and logging
+    owasp: >
+      Handle application errors explicitly; security control errors must deny by default;
+      log cryptographic module failures.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: golangci, linter: errcheck}
+      - {tool: gosec, rule: G104}
+    note: >
+      Run golangci-lint with --new-from-rev=HEAD in the hook so only changed code is
+      reported and runtime stays low.
+
+  - id: GO-EL-02
+    section: Error handling and logging
+    owasp: >
+      Do not disclose sensitive information in error responses; use generic error
+      messages.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-http-error-leaks-err}
+    llm: >
+      Flag responses that include err.Error(), SQL errors, file paths, stack traces,
+      internal hostnames or account existence details. Expect a generic message to the
+      client and the detail logged server-side with a correlation ID.
+
+  - id: GO-EL-03
+    section: Error handling and logging
+    owasp: Error handlers must not display debugging or stack trace information.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G108}          # net/http/pprof exposed on the default mux
+      - {tool: semgrep, rule: owasp-go-debug-stack}
+    llm: >
+      Flag recover() blocks that write the panic value or stack to the response, and
+      services with no panic-recovery middleware on public listeners.
+
+  - id: GO-EL-04
+    section: Error handling and logging
+    owasp: >
+      Do not store sensitive information in logs (passwords, tokens, session IDs,
+      unnecessary system details).
+    severity: high
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-log-sensitive}
+    llm: >
+      Flag logging of whole request/response objects, headers (Authorization, Cookie),
+      structs containing credentials or PII, and full connection strings.
+
+  - id: GO-EL-05
+    section: Error handling and logging
+    owasp: >
+      Use a central routine for all logging; untrusted data in log entries must not be
+      able to forge or inject log lines.
+    severity: low
+    gate: report
+    stage: pre-commit
+    checks:
+      - {tool: golangci, linter: forbidigo, note: "forbid fmt.Print*/log.Print* in non-main packages; require the project logger"}
+    llm: >
+      Flag user-controlled strings concatenated into log messages (newlines can forge
+      entries). Prefer structured logging (slog attributes) over formatted strings.
+
+  - id: GO-EL-06
+    section: Error handling and logging
+    owasp: >
+      Log authentication attempts, access-control failures, input validation failures,
+      tampering, invalid session tokens, admin actions and TLS/crypto failures.
+    severity: low
+    gate: report
+    stage: ci
+    llm: >
+      On changes to authentication, authorization, validation or admin code paths, note
+      security-relevant failures that are silently swallowed or returned without being
+      logged. Do not demand logging on every error.
+
+  - id: GO-EL-07
+    section: Error handling and logging
+    owasp: Close resources explicitly rather than relying on garbage collection.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: golangci, linter: bodyclose}
+      - {tool: golangci, linter: sqlclosecheck}
+      - {tool: golangci, linter: rowserrcheck}
+      - {tool: gosec, rule: G307}
+
+# --------------------------------------------------------------------------
+# 2.8 DATA PROTECTION
+# --------------------------------------------------------------------------
+  - id: GO-DP-01
+    section: Data protection
+    owasp: >
+      Protect temporary and cached copies of sensitive data; restrict file permissions;
+      purge temporary files when no longer needed.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G301}          # mkdir permissions
+      - {tool: gosec, rule: G302}          # open/chmod permissions
+      - {tool: gosec, rule: G303}          # predictable temp file
+      - {tool: gosec, rule: G306}          # WriteFile permissions
+    llm: >
+      Flag temp files containing sensitive data that are not removed on every exit path
+      (defer os.Remove) and temp data written to shared directories with default modes.
+
+  - id: GO-DP-02
+    section: Data protection
+    owasp: >
+      Encrypt highly sensitive stored data; do not serialize secrets to clients; disable
+      client-side caching for sensitive pages.
+    severity: medium
+    gate: warn
+    stage: ci
+    llm: >
+      Flag structs with password hashes, tokens or PII that are JSON-encoded to clients
+      without json:"-" or a dedicated response type. Flag sensitive responses without
+      Cache-Control: no-store.
+
+# --------------------------------------------------------------------------
+# 2.9 COMMUNICATION SECURITY
+# --------------------------------------------------------------------------
+  - id: GO-CS-01
+    section: Communication security
+    owasp: >
+      Certificates must be validated; failed TLS connections must not fall back to an
+      insecure connection.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G402}          # InsecureSkipVerify, weak TLS versions/ciphers
+      - {tool: gosec, rule: G106}          # ssh.InsecureIgnoreHostKey
+    llm: >
+      Flag code that retries over plain HTTP after a TLS failure, custom
+      VerifyPeerCertificate / VerifyConnection callbacks that return nil unconditionally,
+      and certificate pools that are silently replaced with an empty/permissive pool.
+
+  - id: GO-CS-02
+    section: Communication security
+    owasp: Use a single, appropriately configured TLS implementation.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-tls-no-minversion}
+
+  - id: GO-CS-03
+    section: Communication security
+    owasp: >
+      Use TLS for all authenticated content, sensitive data and connections to external
+      systems.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-insecure-http-url}
+      - {tool: gosec, rule: G102}          # binds to all interfaces
+      - {tool: gosec, rule: G112}          # missing ReadHeaderTimeout (slowloris)
+      - {tool: gosec, rule: G114}          # http.ListenAndServe without timeouts
+      - {tool: golangci, linter: noctx}    # outbound requests without context/timeout
+    llm: >
+      Flag servers that serve authenticated or sensitive content over plain
+      ListenAndServe with no TLS termination evident in the deployment.
+
+# --------------------------------------------------------------------------
+# 2.10 SYSTEM CONFIGURATION
+# --------------------------------------------------------------------------
+  - id: GO-SC-01
+    section: System configuration
+    owasp: Run the latest approved, fully patched versions of frameworks and components.
+    severity: high
+    gate: block
+    stage: ci
+    checks:
+      - {tool: govulncheck, cmd: "govulncheck ./...", note: "reports only vulnerabilities in code paths you actually call; covers the Go standard library too, so keep the go directive / toolchain current"}
+
+  - id: GO-SC-02
+    section: System configuration
+    owasp: >
+      Remove test code and functionality not intended for production; remove unnecessary
+      files; disable directory listings.
+    severity: medium
+    gate: warn
+    stage: ci
+    checks:
+      - {tool: gosec, rule: G111}          # http.Dir / directory traversal in file servers
+    llm: >
+      Flag debug endpoints, backdoor users, hard-coded bypass flags, test fixtures or
+      sample credentials in non-test code, and http.FileServer serving a directory that
+      is broader than the intended static assets.
+
+  - id: GO-SC-03
+    section: System configuration
+    owasp: >
+      Define and restrict supported HTTP methods; remove unnecessary response header
+      information.
+    severity: low
+    gate: report
+    stage: ci
+    llm: >
+      Flag handlers that accept any method when only one is meaningful (prefer method
+      patterns like "GET /path" in net/http ServeMux), and responses that expose
+      framework or version details in headers.
+
+# --------------------------------------------------------------------------
+# 2.11 DATABASE SECURITY
+# --------------------------------------------------------------------------
+  - id: GO-DB-01
+    section: Database security
+    owasp: Use strongly typed, parameterized queries.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G201}
+      - {tool: gosec, rule: G202}
+    llm: >
+      Flag query-builder or ORM raw-SQL escape hatches (db.Raw, Exec, Where with string
+      concatenation) that interpolate request-derived values, and dynamic identifiers
+      (table/column/ORDER BY) not checked against an allow-list.
+
+  - id: GO-DB-02
+    section: Database security
+    owasp: >
+      Connection strings must not be hard-coded; use secure credentials; use encrypted
+      connections.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gitleaks, mode: "staged"}
+      - {tool: gosec, rule: G101}
+      - {tool: semgrep, rule: owasp-go-db-conn-literal}
+      - {tool: semgrep, rule: owasp-go-db-sslmode-disable}
+
+  - id: GO-DB-03
+    section: Database security
+    owasp: Close connections as soon as possible; bound query execution.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: golangci, linter: sqlclosecheck}
+      - {tool: golangci, linter: rowserrcheck}
+      - {tool: golangci, linter: noctx}
+
+# --------------------------------------------------------------------------
+# 2.12 FILE MANAGEMENT
+# --------------------------------------------------------------------------
+  - id: GO-FM-01
+    section: File management
+    owasp: >
+      Do not pass user-supplied data into file paths or dynamic includes; use an
+      allow-list of names/types or index values mapped to predefined paths; never send
+      absolute paths to clients.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G304}          # file path from variable
+      - {tool: gosec, rule: G305}          # zip/tar extraction traversal
+      - {tool: gosec, rule: G110}          # decompression bomb
+      - {tool: gosec, rule: G111}
+    llm: >
+      Flag filepath.Join/os.Open on request-derived input without filepath.Clean plus a
+      prefix containment check. Prefer an os.Root-scoped open (Go 1.24+) or a lookup
+      table. Flag error responses and JSON bodies that contain absolute server paths.
+
+  - id: GO-FM-02
+    section: File management
+    owasp: >
+      Uploads: require authentication, restrict to needed types, verify type from content
+      rather than extension, store outside the web context, disable execution, limit size.
+    severity: high
+    gate: warn
+    stage: ci
+    llm: >
+      In upload handlers, flag: no http.MaxBytesReader size limit; type decided by file
+      extension or the client Content-Type instead of http.DetectContentType on the first
+      512 bytes; client-supplied filenames used for the stored path; storage inside a
+      directory that is served statically; files written with executable permissions;
+      missing authentication.
+
+  - id: GO-FM-03
+    section: File management
+    owasp: Do not pass user-supplied data into a dynamic redirect.
+    severity: high
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-open-redirect}
+
+  - id: GO-FM-04
+    section: File management
+    owasp: Do not pass user-supplied data to dynamic include/load functions.
+    severity: high
+    gate: block
+    stage: pre-commit
+    checks:
+      - {tool: semgrep, rule: owasp-go-plugin-open}
+
+# --------------------------------------------------------------------------
+# 2.13 MEMORY MANAGEMENT  (Go is memory-safe; only unsafe and cgo matter)
+# --------------------------------------------------------------------------
+  - id: GO-MM-01
+    section: Memory management
+    owasp: Avoid known-vulnerable/unsafe functions; check buffer bounds and lengths.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G103}          # use of unsafe
+    llm: >
+      For new or changed cgo (import "C") or unsafe code, flag missing length checks on
+      buffers crossing the boundary, C.CString without C.free, and pointers retained
+      after the call returns.
+
+  - id: GO-MM-02
+    section: Memory management
+    owasp: Overwrite sensitive information in memory when no longer needed.
+    severity: low
+    gate: report
+    stage: ci
+    llm: >
+      Note long-lived []byte holding raw keys or passwords with no zeroing on exit paths.
+      Informational only; Go's GC and string immutability limit what is achievable.
+
+# --------------------------------------------------------------------------
+# 2.14 GENERAL CODING PRACTICES
+# --------------------------------------------------------------------------
+  - id: GO-GC-01
+    section: General coding practices
+    owasp: >
+      Protect shared variables from concurrent access; use locking or synchronization
+      to prevent race conditions.
+    severity: medium
+    gate: block
+    stage: ci
+    checks:
+      - {tool: go, cmd: "go test -race ./...", note: "only finds races your tests exercise"}
+      - {tool: golangci, linter: govet, note: "copylocks"}
+    llm: >
+      Flag maps or slices shared between goroutines without a mutex or channel, and
+      check-then-act sequences on shared state (including TOCTOU on files).
+
+  - id: GO-GC-02
+    section: General coding practices
+    owasp: Avoid calculation errors by understanding the language's underlying representation.
+    severity: medium
+    gate: warn
+    stage: pre-commit
+    checks:
+      - {tool: gosec, rule: G109}          # strconv.Atoi result narrowed to int32/int16
+      - {tool: gosec, rule: G115}          # integer overflow on conversion
+
+  - id: GO-GC-03
+    section: General coding practices
+    owasp: >
+      Review third-party code and libraries for necessity and safe functionality; verify
+      integrity of libraries and executables; use safe update mechanisms.
+    severity: medium
+    gate: warn
+    stage: ci
+    checks:
+      - {tool: go, cmd: "go mod verify"}
+      - {tool: go, cmd: "git diff --exit-code go.mod go.sum after `go mod tidy`", note: "go.sum must be committed and consistent"}
+      - {tool: golangci, linter: gomodguard, note: "block disallowed modules"}
+    llm: >
+      When go.mod gains a new dependency, summarize what it is, how widely used it
+      appears, and whether the standard library or an existing dependency already covers
+      the need. Flag replace directives pointing at personal forks or local paths.
+
+# --------------------------------------------------------------------------
+# OUT OF SCOPE FOR A CODE-LEVEL HOOK  (track these elsewhere)
+# --------------------------------------------------------------------------
+out_of_scope:
+  policy_or_process:
+    - Password complexity, length, rotation and re-use policy values
+    - Password reset question design, "remember me" UX, last-login display, multi-account password-spray monitoring
+    - Access Control Policy document; periodic account audits; disabling unused accounts
+    - Cryptographic key management policy and FIPS 140 validation (a build/deployment concern; check Go's FIPS 140-3 support for your toolchain)
+    - Asset management, change control, dev/prod network isolation, human-readable security config export
+    - Log analysis tooling, log access restrictions, log integrity hashing
+  infrastructure:
+    - Least-privilege service and database accounts; separate DB credentials per trust level (IaC / IAM review)
+    - Server/OS hardening, robots.txt, HTTP version parity, anti-malware scanning of uploads
+  not_applicable_to_go:
+    - Buffer overflow, NULL termination, non-executable stacks, manual free() (memory-safe language; see GO-MM-01 for unsafe/cgo)
+    - Explicit variable initialization (Go zero-values everything)
+
+# --------------------------------------------------------------------------
+# TOOLING BY STAGE
+# --------------------------------------------------------------------------
+tooling:
+  pre-commit:        # target: under ~5-10 seconds on a typical change
+    - "gitleaks git --pre-commit --staged"
+    - "golangci-lint run --new-from-rev=HEAD"      # enable: gosec, errcheck, bodyclose, sqlclosecheck, rowserrcheck, noctx, forbidigo, depguard
+    - "semgrep --config .security/semgrep-owasp-go.yml --error <staged .go files>"
+  ci_or_pre_push:
+    - "govulncheck ./..."
+    - "go test -race ./..."
+    - "go mod verify"
+    - "LLM review of the branch diff against every rule with an `llm:` block"

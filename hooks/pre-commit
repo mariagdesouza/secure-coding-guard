@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# secure-coding-guard pre-commit hook
+# Runs fast security checks on staged .go files.
+# Install: cp hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+set -euo pipefail
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')
+[ -z "$STAGED" ] && exit 0
+
+echo "==> gitleaks (staged secrets scan)"
+if ! command -v gitleaks &>/dev/null; then
+  echo "    SKIP: gitleaks not installed (brew install gitleaks)"
+else
+  gitleaks git --pre-commit --staged --no-banner
+fi
+
+echo "==> golangci-lint (new code only)"
+if ! command -v golangci-lint &>/dev/null; then
+  echo "    SKIP: golangci-lint not installed (brew install golangci-lint)"
+else
+  golangci-lint run --new-from-rev=HEAD --timeout=2m ./...
+fi
+
+echo "==> semgrep (OWASP patterns)"
+if ! command -v semgrep &>/dev/null; then
+  echo "    SKIP: semgrep not installed (pip install semgrep)"
+else
+  # shellcheck disable=SC2086
+  semgrep --config .security/semgrep-owasp-go.yml --error $STAGED
+fi
+
+echo "==> All pre-commit security checks passed."
