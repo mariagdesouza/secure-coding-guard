@@ -10,8 +10,10 @@ This repo is **not** affiliated with or endorsed by the OWASP Foundation. It is 
 .security/
   rules.yaml              # source-of-truth manifest (54 rules, Go-specific)
   semgrep-owasp-go.yml    # 15 custom Semgrep rules referenced by rules.yaml
+  AGENTS.md               # AI assistant security rules (generic, reusable)
 hooks/
   pre-commit              # ready-to-install Git pre-commit hook
+CLAUDE.md                 # project root pointer → .security/AGENTS.md
 README.md
 ```
 
@@ -34,12 +36,16 @@ The file is a manifest — no tool reads it natively. Its intended uses:
 1. **Generate tool configs** — produce `.golangci.yml`, `.pre-commit-config.yaml`, CI pipeline steps.
 2. **Drive an LLM reviewer** — feed the `llm` field into a code-review prompt.
 3. **Traceability** — every finding links back to an OWASP item via the rule ID.
-4. **AI-assistant rules** — generate `CLAUDE.md` / Cursor rules so your assistant knows the project's security expectations.
+4. **AI-assistant rules** — the `.security/AGENTS.md` is generated from this manifest.
 5. **Checklists** — generate human-readable PR checklists from the rules.
 
 ### semgrep-owasp-go.yml
 
 Custom Semgrep rules that `rules.yaml` references by ID. These cover patterns gosec doesn't catch (missing cookie flags, shell injection via `exec.Command("bash", "-c", ...)`, open redirects, sensitive query params, etc.).
+
+### AGENTS.md
+
+AI coding assistant rules (Claude Code, Cursor, Windsurf, etc.) generated from the manifest. All 54 rules are translated into direct instructions the assistant applies while writing code — not just at review time. The file is generic and reusable across any Go project.
 
 ## Adding this to your project
 
@@ -57,7 +63,17 @@ git submodule add <repo-url> .security/secure-coding-guard
 # Then reference .security/secure-coding-guard/semgrep-owasp-go.yml in your configs
 ```
 
-### 2. Install the pre-commit hook
+### 2. Point your AI assistant at the security rules
+
+Add an `AGENTS.md` to your project root (or `CLAUDE.md`, or append to your existing one):
+
+```markdown
+For security coding rules, follow .security/AGENTS.md
+```
+
+Your AI assistant will apply the 54 rules while writing code, flagging violations before they reach the hook or CI.
+
+### 3. Install the pre-commit hook
 
 The `hooks/pre-commit` script runs three fast checks on staged `.go` files:
 
@@ -75,7 +91,7 @@ chmod +x .git/hooks/pre-commit
 
 Or, if you use the [pre-commit framework](https://pre-commit.com), see the config example below.
 
-### 3. Install the tools
+### 4. Install the tools
 
 ```bash
 # gitleaks
@@ -91,7 +107,7 @@ pip install semgrep                # or: brew install semgrep
 go install golang.org/x/vuln/cmd/govulncheck@latest
 ```
 
-### 4. Validate the Semgrep rules
+### 5. Validate the Semgrep rules
 
 ```bash
 semgrep --validate --config .security/semgrep-owasp-go.yml
@@ -120,6 +136,8 @@ echo "==> semgrep (OWASP patterns)"
 # shellcheck disable=SC2086
 semgrep --config .security/semgrep-owasp-go.yml --error $STAGED
 ```
+
+The hook gracefully skips any tool that isn't installed — it prints an install hint instead of failing the commit, so it won't break a developer's workflow during rollout.
 
 **What it does not do** (these belong in CI or pre-push):
 
@@ -202,6 +220,7 @@ The reason is **mandatory**. Suppressions should be audited in code review.
 2. If the rule needs a custom Semgrep pattern, add it to `.security/semgrep-owasp-go.yml` and validate with `semgrep --validate`.
 3. Write test fixtures (see `semgrep --test` with `// ruleid:` / `// ok:` comments).
 4. Update any generated configs (`.golangci.yml`, CI pipeline) to reflect the change.
+5. Regenerate `.security/AGENTS.md` from the updated manifest so AI assistants pick up the new rule.
 
 ## Limitations
 
