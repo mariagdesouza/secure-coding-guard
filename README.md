@@ -1,6 +1,8 @@
 # secure-coding-guard
 
-Go security rules derived from the [OWASP Secure Coding Practices Quick Reference Guide](https://owasp.github.io/www-project-secure-coding-practices-quick-reference-guide/stable-en/02-checklist/05-checklist).
+A drop-in security toolkit for Go projects. It maps the [OWASP Secure Coding Practices Quick Reference Guide](https://owasp.github.io/www-project-secure-coding-practices-quick-reference-guide/stable-en/02-checklist/05-checklist) to concrete, enforceable checks — Semgrep patterns, gosec rules, linter configs, a pre-commit hook, and a CLI scanner — so teams can catch common vulnerabilities at commit time and in CI without building a custom security pipeline from scratch.
+
+The goal is to close the gap between a security checklist on a wiki and the code that ships: every OWASP item that can be checked automatically has a rule, a tool, and a gate (block, warn, or report), all driven from a single `rules.yaml` manifest.
 
 This repo is **not** affiliated with or endorsed by the OWASP Foundation. It is an independent, opinionated mapping of the OWASP checklist to Go-specific tooling.
 
