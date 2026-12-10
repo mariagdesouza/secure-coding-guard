@@ -13,6 +13,12 @@ This repo is **not** affiliated with or endorsed by the OWASP Foundation. It is 
   AGENTS.md               # AI assistant security rules (generic, reusable)
 hooks/
   pre-commit              # ready-to-install Git pre-commit hook
+cmd/scan/
+  main.go                 # CLI scanner entry point
+internal/
+  manifest/               # rules.yaml parser
+  scanner/                # tool orchestrator (gitleaks, golangci-lint, semgrep, govulncheck)
+  report/                 # output formatters (text, json, sarif)
 CLAUDE.md                 # project root pointer → .security/AGENTS.md
 README.md
 ```
@@ -46,6 +52,26 @@ Custom Semgrep rules that `rules.yaml` references by ID. These cover patterns go
 ### AGENTS.md
 
 AI coding assistant rules (Claude Code, Cursor, Windsurf, etc.) generated from the manifest. All 54 rules are translated into direct instructions the assistant applies while writing code — not just at review time. The file is generic and reusable across any Go project.
+
+### Scanner CLI (`cmd/scan`)
+
+A Go binary that orchestrates the deterministic security tools and produces a unified report. It reads `rules.yaml`, discovers Go packages via `go list`, and runs tools in three tiers:
+
+1. **Module-level** — gitleaks (secrets), govulncheck (CVEs, CI only), go mod verify (checksums, CI only)
+2. **Per-package** — golangci-lint (gosec + linters) and semgrep (custom OWASP patterns), parallelized across packages
+3. **Cross-package** — architectural rules (planned, not yet implemented)
+
+Each tool's raw findings are mapped to manifest rule IDs, enriched with severity and gate metadata, and filtered through `//owasp-ignore` suppressions. Output formats include plain text, JSON, and SARIF 2.1.0 (for GitHub Code Scanning). The process exits non-zero if any finding has `gate: block`.
+
+```bash
+# Quick pre-commit check
+go run ./cmd/scan --stage pre-commit
+
+# Full scan with SARIF output for GitHub
+go run ./cmd/scan --stage all --format sarif --output results.sarif
+```
+
+See [`cmd/scan/README.md`](cmd/scan/README.md) for the full flag reference, execution model, and package layout.
 
 ## Adding this to your project
 
